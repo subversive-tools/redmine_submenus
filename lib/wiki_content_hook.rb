@@ -2,6 +2,20 @@ require 'nokogiri'
 
 module WikiContentHook
   class ViewWikiContentHook < Redmine::Hook::ViewListener
+    # Load CSS for dropdown menus and table indentation
+    def view_layouts_base_html_head(context = {})
+      begin
+        stylesheet_link_tag 'submenus.css', plugin: 'redmine_submenus'
+      rescue => _e
+        css_path = File.join(File.dirname(__FILE__), '..', 'assets', 'stylesheets', 'submenus.css')
+        if File.exist?(css_path)
+          "<style type='text/css'>#{File.read(css_path)}</style>".html_safe
+        else
+          ""
+        end
+      end
+    end
+
     def view_wiki_show_content(context={})
       # Check if the setting to show subwiki menu is enabled
       if Setting.plugin_redmine_submenus['show_subwiki_menu']

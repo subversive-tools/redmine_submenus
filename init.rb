@@ -5,8 +5,8 @@ Redmine::Plugin.register :redmine_submenus do
   name 'Submenus'
   author 'Stefan Mischke'
   description 'Adds dropdown menus to project titles and wiki titles and provides wiki macros, to easily navigate to sub projects or sub pages. Quasi the counterpart to the breadcrumb trail'
-  version '0.2.1'
-  url 'https://github.com/modoq/redmine_submenus'
+  version '0.3.0'
+  url 'https://github.com/subversive-tools/redmine_submenus'
   author_url 'https://github.com/modoq'
 
   # Plugin settings
@@ -15,22 +15,34 @@ Redmine::Plugin.register :redmine_submenus do
     'show_subwiki_menu' => '1',
     'dropdown_menu_symbol' => '»'
   }, partial: 'settings/sub_settings'
+end
 
-  # Register permission for kanban project status updates under the existing project module
-  permission :manage_project_status, { kanban_projects: [:update_status] }, require: :member
+# Load hooks, macros, and patches via Rails.root plugin path (so Zeitwerk and symlinked dev environments use the exact same path)
+plugin_lib_dir = File.join(Rails.root, 'plugins', 'redmine_submenus', 'lib')
+[
+  'sub_menu_patches',
+  'wiki_content_hook',
+  'new_subproject_patch',
+  'sub_macros'
+].each do |file|
+  require File.join(plugin_lib_dir, file)
+end
 
-  # CSS loading handled via view hooks - no asset pipeline registration needed
-  
-  # Load patches
-  Rails.configuration.to_prepare do
-    require_dependency 'sub_menu_patches'
-    require_dependency 'wiki_content_hook'
-    require_dependency 'new_subproject_patch'
-    require_dependency 'sub_macros'
-    # require_dependency 'projects_helper_patch'
-    require_dependency 'project_status_tag_hook'  # Re-enabled for fallback test
-    require_dependency 'project_status_control_patch'  # Patch to control Project Status field access
-    require_dependency 'project_status_view_patch'  # Patch to hide Project Status field if no permission
-    require_dependency 'project_status_field_hook'  # View hook to hide Project Status field
+apply_submenus_patches = proc do
+  unless ApplicationHelper.included_modules.include?(SubMenuPatches::ApplicationHelperPatch)
+    ApplicationHelper.send(:include, SubMenuPatches::ApplicationHelperPatch)
   end
+
+  unless Redmine::MenuManager::MenuHelper.included_modules.include?(NewSubprojectPatch::MenuManagerPatch)
+    Redmine::MenuManager::MenuHelper.send(:include, NewSubprojectPatch::MenuManagerPatch)
+  end
+
+  unless Redmine::WikiFormatting::Macros.available_macros.key?(:subprojects)
+    load File.join(plugin_lib_dir, 'sub_macros.rb')
+  end
+end
+
+apply_submenus_patches.call
+unless defined?(Redmine::PluginLoader)
+  Rails.configuration.to_prepare(&apply_submenus_patches)
 end

@@ -1,0 +1,46 @@
+/* Dropdown Menu Styles for Wiki and Projects */
+.drdn {
+  line-height: 1em;
+}
+
+.drdn-content.contextual {
+  right: auto;
+  top: auto;
+  line-height: 1rem;
+  padding: 0;
+}
+
+/* Wiki Dropdown Links Styling */
+.drdn-items a,
+.drdn-link {
+  font-size: 0.9rem;
+  font-weight: initial;
+  opacity: initial;
+}
+
+/* Table Row Indentation for Subprojects and Subpages */
+.table-indent-1 {
+  padding-left: 1.2em;
+}
+
+.table-indent-2 {
+  padding-left: 2.4em;
+}
+
+.table-indent-3 {
+  padding-left: 3.6em;
+}
+
+.table-indent-4 {
+  padding-left: 4.8em;
+}
+
+.table-indent-5 {
+  padding-left: 6.0em;
+}
+
+/* Table Row Bullet Points */
+.table-bullet {
+  margin: 0 0.5em 0 -0.8em;
+}
+

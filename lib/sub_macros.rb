@@ -6,59 +6,170 @@ module SubMacros
   # Register the macro with Redmine
   Redmine::WikiFormatting::Macros.register do
     # Description for the macro to explain its usage
-    desc "Displays a list, table or kanban view of subprojects. Options:
+    desc "Displays a list, comma-separated list, or table view of subprojects (or current/parent projects). Options:
 
 " +
          "{{subprojects}} -- default list view (only active subprojects at the top level are displayed)
+" +
+         "{{subprojects(view=comma)}} -- comma-separated list of subprojects
 " +
          "{{subprojects(view=table)}} -- table view (active subprojects at the top level with no roles displayed)
 " +
          "{{subprojects(view=table, roles=Manager+Developer)}} -- table view with columns for specified roles (e.g., 'Manager' and 'Developer')
 " +
+         "{{subprojects(view=comma, roles=Manager)}} -- comma-separated subprojects with members of role 'Manager' in parentheses
+" +
+         "{{subprojects(view=comma, roles_only=Manager)}} -- comma-separated list of members with role 'Manager' (without project names)
+" +
+         "{{subprojects(view=comma, roles_only=all, depth=0)}} -- comma-separated list of all members of the current project
+" +
+         "{{subprojects(view=comma, roles_only=Manager, depth=-1)}} -- comma-separated list of managers of the parent project
+" +
          "{{subprojects(view=list, depth=2)}} -- nested list view showing up to 2 levels of active subprojects
 " +
          "{{subprojects(view=table, depth=3, roles=all)}} -- table view showing all roles for subprojects up to 3 levels
-" +
-         "{{subprojects(view=kanban)}} -- kanban view with subprojects as cards grouped by status (requires 'Project Status' custom field)
 "
     # Define the macro :subprojects
     macro :subprojects do |obj, args|
       # Ensure the macro is called within a project context
       return '' unless @project
 
-      # Extract macro options: view (list/table), roles, and depth
-      # Simplified args handling
-      args, options = extract_macro_options(args, :view, :roles, :depth)
-      view = options[:view].to_s.strip.downcase || 'list'
-      # Display the selected view in the wiki as text
-      # return "<p>args: #{args}</p>".html_safe
+      # Extract macro options: view (list/comma/table), roles, roles_only, and depth
+      args, options = extract_macro_options(args, :view, :roles, :roles_only, :depth)
+      view = (options[:view].presence || 'list').to_s.strip.downcase
+
+      # Check whether roles_only (only members, without project names) or roles was provided
+      only_members = options[:roles_only].present?
+      raw_roles = (options[:roles_only].presence || options[:roles]).to_s.strip
+      roles_all = raw_roles.downcase == 'all'
 
       # Extract and validate role names
-      role_names = if options[:roles].present?
-  if options[:roles].strip.downcase == 'all'
-    Role.all.map(&:name) # All roles if 'roles=all'
-  else
-    options[:roles].to_s.split('+').map(&:strip) # Split roles by '+'
-  end
-else
-  [] # No roles if 'roles' is not provided
-end
-roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
+      role_names = if raw_roles.present?
+        if roles_all
+          Role.all.map(&:name) # All roles if 'roles=all' or 'roles_only=all'
+        else
+          raw_roles.split('+').map(&:strip) # Split roles by '+'
+        end
+      else
+        [] # No roles if neither 'roles' nor 'roles_only' is provided
+      end
+      roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
 
-      # Depth determines how many levels of subprojects to render
-      # Default depth is 1, which limits rendering to only the top-level hierarchy
+      # Show role labels only when multiple specific roles are requested (not for a single role or 'all')
+      show_role_labels = roles.size > 1 && !roles_all
+
+      # Depth determines which hierarchy levels to render:
+      #   depth > 0 : subprojects up to `depth` levels down (default: 1)
+      #   depth == 0: current project (@project)
+      #   depth < 0 : ancestor projects up to `|depth|` levels up (@project.parent, ...)
       depth = options[:depth].present? ? options[:depth].to_i : 1
+
+      # Helper to link to a project (staying in wiki context if currently in wiki controller)
+      project_link = lambda do |proj|
+        link_to(proj.name, params[:controller] == 'wiki' ? project_wiki_path(proj) : project_path(proj))
+      end
+
+      # Helper to collect flat list of target projects for any depth (used by comma view and roles_only)
+      collect_projects = lambda do |root_project, d|
+        if d == 0
+          root_project.visible? ? [root_project] : []
+        elsif d < 0
+          ancestors = []
+          curr = root_project.parent
+          steps = 0
+          while curr && steps < d.abs
+            ancestors << curr if curr.visible?
+            curr = curr.parent
+            steps += 1
+          end
+          ancestors
+        else
+          result = []
+          gather_children = lambda do |p, remaining_depth|
+            children = p.children.visible.to_a
+            children.each do |child|
+              result << child
+              gather_children.call(child, remaining_depth - 1) if remaining_depth > 1
+            end
+          end
+          gather_children.call(root_project, d)
+          result
+        end
+      end
+
+      # Helper to format member links for a single project (used in comma and list views when roles are given)
+      format_project_members_suffix = lambda do |proj|
+        return ''.html_safe if roles.empty?
+
+        if show_role_labels
+          role_parts = roles.map do |role|
+            users = proj.members.select { |m| m.roles.include?(role) && m.user.present? }.map(&:user).uniq(&:id)
+            next nil if users.empty?
+
+            member_links = users.map { |u| link_to(u.name, user_path(u)) }.join(', ')
+            "#{ERB::Util.html_escape(role.name)}: #{member_links}"
+          end.compact
+          role_parts.empty? ? ''.html_safe : " (#{role_parts.join('; ')})".html_safe
+        else
+          users = proj.members.select { |m| (m.roles & roles).any? && m.user.present? }.map(&:user).uniq(&:id)
+          return ''.html_safe if users.empty?
+
+          member_links = users.map { |u| link_to(u.name, user_path(u)) }.join(', ')
+          " (#{member_links})".html_safe
+        end
+      end
+
+      # Helper to render only members (without project names) for comma and list views
+      render_only_members_view = lambda do |root_project, d, current_view|
+        return '' if roles.empty?
+
+        target_projects = collect_projects.call(root_project, d)
+        return '' if target_projects.empty?
+
+        if show_role_labels
+          entries = roles.map do |role|
+            users = target_projects.flat_map do |proj|
+              proj.members.select { |m| m.roles.include?(role) && m.user.present? }.map(&:user)
+            end.compact.uniq(&:id)
+            next nil if users.empty?
+
+            member_links = users.map { |u| link_to(u.name, user_path(u)) }.join(', ')
+            "#{ERB::Util.html_escape(role.name)}: #{member_links}"
+          end.compact
+
+          return '' if entries.empty?
+
+          if current_view == 'comma'
+            entries.join('; ')
+          else
+            "<ul>" + entries.map { |entry| "<li>#{entry}</li>" }.join + "</ul>"
+          end
+        else
+          users = target_projects.flat_map do |proj|
+            proj.members.select { |m| (m.roles & roles).any? && m.user.present? }.map(&:user)
+          end.compact.uniq(&:id)
+
+          return '' if users.empty?
+
+          member_links = users.map { |u| link_to(u.name, user_path(u)) }
+          if current_view == 'comma'
+            member_links.join(', ')
+          else
+            "<ul>" + member_links.map { |link| "<li>#{link}</li>" }.join + "</ul>"
+          end
+        end
+      end
 
       # Helper lambda to render a single table row for a project
       render_table_row = lambda do |project, level, roles|
         indent_class = level == 0 ? '' : "table-indent-#{level}"
         row = "<tr><td class='#{indent_class}'>"
         row << "<span class='table-bullet'>&#8226;</span>" unless level == 0
-        row << link_to(project.name, params[:controller] == 'wiki' ? project_wiki_path(project) : project_path(project))
+        row << project_link.call(project)
         row << "</td>"
         roles.each do |role|
-          members = project.members.select { |m| m.roles.include?(role) }
-          member_names = members.map { |m| link_to(m.user.name, user_path(m.user)) }.join(', ')
+          members = project.members.select { |m| m.roles.include?(role) && m.user.present? }
+          member_names = members.map(&:user).uniq(&:id).map { |u| link_to(u.name, user_path(u)) }.join(', ')
           row << "<td>#{member_names}</td>"
         end
         row << "</tr>"
@@ -68,22 +179,30 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
       # Render a table view of subprojects
       render_table_view = lambda do |project, roles, depth|
         output = "<table border='1'>
-<tr><th>Subproject</th>"
+<tr><th>#{ERB::Util.html_escape(l(:label_project))}</th>"
         roles.each { |role| output << "<th>#{role.name}</th>" }
         output << "</tr>
 "
 
-        render_table = lambda do |p, c, d, level|
-          ss = p.children.visible.to_a
-          return unless ss.any?
-
-          ss.each do |s|
-            c << render_table_row.call(s, level, roles)
-            render_table.call(s, c, d - 1, level + 1) if d > 1
+        if depth <= 0
+          target_projects = collect_projects.call(project, depth)
+          target_projects.each_with_index do |proj, idx|
+            output << render_table_row.call(proj, idx, roles)
           end
+        else
+          render_table = lambda do |p, c, d, level|
+            ss = p.children.visible.to_a
+            return unless ss.any?
+
+            ss.each do |s|
+              c << render_table_row.call(s, level, roles)
+              render_table.call(s, c, d - 1, level + 1) if d > 1
+            end
+          end
+
+          render_table.call(project, output, depth, 0)
         end
 
-        render_table.call(project, output, depth, 0)
         output << "</table>
 "
         output
@@ -91,323 +210,61 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
 
       # Render a list view of subprojects
       render_list_view = lambda do |project, depth|
-        render_list = lambda do |p, level|
-          ss = p.children.visible.to_a
-          return '' if ss.empty?
+        if depth <= 0
+          target_projects = collect_projects.call(project, depth)
+          return '' if target_projects.empty?
 
-          html = "<ul>"
-          ss.each do |s|
-            html << "<li>" + link_to(s.name, params[:controller] == 'wiki' ? project_wiki_path(s) : project_path(s))
-            html << render_list.call(s, level + 1) if depth > 1 && level + 1 < depth
-            html << "</li>"
+          flat_html = "<ul>"
+          target_projects.each do |proj|
+            flat_html << "<li>" + project_link.call(proj) + format_project_members_suffix.call(proj) + "</li>"
           end
-          html << "</ul>"
-          html
-        end
+          flat_html << "</ul>"
+          flat_html
+        else
+          render_list = lambda do |p, level; ss, list_html|
+            ss = p.children.visible.to_a
+            return '' if ss.empty?
 
-        render_list.call(project, 0)
+            list_html = "<ul>"
+            ss.each do |s|
+              list_html << "<li>" + project_link.call(s) + format_project_members_suffix.call(s)
+              list_html << render_list.call(s, level + 1) if depth > 1 && level + 1 < depth
+              list_html << "</li>"
+            end
+            list_html << "</ul>"
+            list_html
+          end
+
+          render_list.call(project, 0)
+        end
       end
 
-      # Render a kanban view of subprojects
-      render_kanban_view = lambda do |project|
-        # Find the Project Status custom field
-        project_status_field = CustomField.where(
-          type: 'ProjectCustomField', 
-          name: 'Project Status',
-          field_format: 'list'
-        ).first
+      # Render a comma-separated view of subprojects
+      render_comma_view = lambda do |project, depth|
+        target_projects = collect_projects.call(project, depth)
+        return '' if target_projects.empty?
 
-        # Check if custom field exists and is of correct type
-        unless project_status_field
-          return "<div class='kanban-warning'>
-                    <strong>WARNING:</strong> Kanban view requires a custom field 'Project Status' of type 'List' for projects. 
-                    This can be set up by an administrator under <em>Administration → Custom Fields → Projects</em>.
-                  </div>".html_safe
-        end
-
-        # Get only active, visible subprojects
-        active_subprojects = project.children.visible.where(status: Project::STATUS_ACTIVE)
-        
-        return "<p>No active subprojects found.</p>".html_safe if active_subprojects.empty?
-
-        # Group projects by their Project Status custom field value
-        kanban_groups = {}
-        
-        # Get the possible values from the custom field (in the correct order)
-        status_options = project_status_field.possible_values
-        
-        # Initialize all status columns (even empty ones)
-        status_options.each do |status|
-          kanban_groups[status] = []
-        end
-        
-        # Track projects without status separately
-        projects_without_status = []
-        
-        # Group projects by their status
-        active_subprojects.each do |subproject|
-          status_value = subproject.custom_field_value(project_status_field)
-          if status_value.present? && status_options.include?(status_value)
-            kanban_groups[status_value] << subproject
-          else
-            projects_without_status << subproject
-          end
-        end
-
-        # Generate Kanban HTML (CSS is loaded via assets pipeline)
-        html = "<div class='kanban-board'>"
-        
-        # Render columns in the order: "Kein Status" (if exists) + defined status options
-        columns_order = []
-        
-        # Add "No Status" column only if there are projects without status
-        if projects_without_status.any?
-          columns_order << "No Status"
-          kanban_groups["No Status"] = projects_without_status
-        end
-        
-        # Add all defined status columns
-        columns_order += status_options
-        
-        columns_order.each do |status|
-          projects_in_status = kanban_groups[status] || []
-          
-          # Parse meta-status from status name
-          display_name = status
-          meta_status_class = ""
-          
-          if status != "No Status" && status.match(/-([pid])$/)
-            meta_suffix = $1
-            display_name = status.gsub(/-[pid]$/, '') # Remove meta-status from display
-            
-            case meta_suffix
-            when 'p'
-              meta_status_class = " meta-pool"
-            when 'i'
-              meta_status_class = " meta-implementation"
-            when 'd'
-              meta_status_class = " meta-done"
-            end
-          end
-          
-          html << "<div class='kanban-column#{meta_status_class}'>"
-          html << "<h3>#{ERB::Util.html_escape(display_name)}</h3>"
-          html << "<div class='kanban-cards' data-status='#{ERB::Util.html_escape(status)}'>"
-          
-          projects_in_status.each do |subproject|
-            html << "<div class='kanban-card' data-project-id='#{subproject.id}'>"
-            html << "<div class='card-title'>"
-            html << link_to(subproject.name, params[:controller] == 'wiki' ? project_wiki_path(subproject) : project_path(subproject))
-            html << "</div>"
-            
-            if subproject.description.present?
-              html << "<div class='card-description'>"
-              html << ERB::Util.html_escape(truncate(subproject.description, length: 100))
-              html << "</div>"
-            end
-            
-            # Add project members if any
-            if subproject.members.any?
-              html << "<div class='card-members'>"
-              html << "👥 " + subproject.members.limit(3).map { |m| m.user.name }.join(", ")
-              html << (subproject.members.count > 3 ? " ..." : "")
-              html << "</div>"
-            end
-            
-            html << "</div>"
-          end
-          
-          html << "</div>"
-          html << "</div>"
-        end
-        
-        html << "</div>"
-        
-        # Add JavaScript for drag and drop functionality
-        html << "<script>
-          document.addEventListener('DOMContentLoaded', function() {
-            console.log('Kanban drag and drop initializing...');
-            
-            // Initialize drag and drop for kanban cards
-            const cards = document.querySelectorAll('.kanban-card');
-            const columns = document.querySelectorAll('.kanban-cards');
-            
-            console.log('Found cards:', cards.length, 'Found columns:', columns.length);
-            
-            let draggedElement = null;
-            
-            cards.forEach((card, index) => {
-              console.log('Setting up card', index, card.dataset.projectId);
-              
-              card.draggable = true;
-              
-              card.addEventListener('dragstart', function(e) {
-                console.log('Drag started for project:', this.dataset.projectId);
-                draggedElement = this;
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/html', this.outerHTML);
-                e.dataTransfer.setData('text/plain', this.dataset.projectId);
-                
-                // Create a custom drag image with effects
-                const dragImage = this.cloneNode(true);
-                
-                // Get original dimensions
-                const originalRect = this.getBoundingClientRect();
-                const originalStyles = window.getComputedStyle(this);
-                
-                // Apply original dimensions and styling to ensure exact copy
-                dragImage.style.width = originalRect.width + 'px';
-                dragImage.style.height = originalRect.height + 'px';
-                dragImage.style.boxSizing = originalStyles.boxSizing;
-                dragImage.style.padding = originalStyles.padding;
-                dragImage.style.margin = originalStyles.margin;
-                dragImage.style.border = originalStyles.border;
-                
-                // Apply the drag effects using CSS class
-                dragImage.className += ' dragging';
-                dragImage.style.position = 'absolute';
-                dragImage.style.top = '-1000px'; // Move off-screen
-                dragImage.style.pointerEvents = 'none';
-                dragImage.style.zIndex = '9999';
-                
-                // Add to body temporarily
-                document.body.appendChild(dragImage);
-                
-                // Set the custom drag image
-                e.dataTransfer.setDragImage(dragImage, 125, 60); // Center it roughly
-                
-                // Clean up the drag image after a short delay
-                setTimeout(() => {
-                  if (document.body.contains(dragImage)) {
-                    document.body.removeChild(dragImage);
-                  }
-                }, 100);
-                
-                // Make original card semi-transparent during drag
-                this.classList.add('drag-placeholder');
-              });
-              
-              card.addEventListener('dragend', function(e) {
-                console.log('Drag ended');
-                
-                // Reset original card opacity
-                this.classList.remove('drag-placeholder');
-                draggedElement = null;
-              });
-            });
-            
-            columns.forEach((column, index) => {
-              console.log('Setting up column', index, column.dataset.status);
-              
-              column.addEventListener('dragover', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = 'move';
-                this.classList.add('drag-over');
-                return false;
-              });
-              
-              column.addEventListener('dragenter', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                this.classList.add('drag-over');
-                return false;
-              });
-              
-              column.addEventListener('dragleave', function(e) {
-                e.stopPropagation();
-                // Only reset if we're really leaving the column
-                if (!this.contains(e.relatedTarget)) {
-                  this.classList.remove('drag-over');
-                }
-              });
-              
-              column.addEventListener('drop', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                
-                console.log('Drop event triggered on column:', this.dataset.status);
-                this.classList.remove('drag-over');
-                
-                if (draggedElement) {
-                  const projectId = draggedElement.dataset.projectId;
-                  const newStatus = this.dataset.status;
-                  const originalParent = draggedElement.parentNode;
-                  
-                  console.log('Moving project', projectId, 'from', originalParent.dataset.status, 'to status', newStatus);
-                  
-                  // Only move if it's a different column
-                  if (originalParent !== this) {
-                    // Move the element to the end of the target column
-                    this.appendChild(draggedElement);
-                    
-                    // Update project status via AJAX
-                    updateProjectStatus(projectId, newStatus, draggedElement, originalParent);
-                  }
-                }
-                
-                return false;
-              });
-            });
-            
-            function updateProjectStatus(projectId, newStatus, cardElement, originalParent) {
-              console.log('Updating project status:', projectId, 'to', newStatus);
-              
-              // Get CSRF token
-              const csrfToken = document.querySelector('meta[name=\"csrf-token\"]');
-              const token = csrfToken ? csrfToken.getAttribute('content') : '';
-              
-              fetch('/kanban_projects/' + projectId + '/update_status', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-CSRF-Token': token
-                },
-                body: JSON.stringify({
-                  status: newStatus
-                })
-              })
-              .then(response => {
-                console.log('Response status:', response.status);
-                return response.json();
-              })
-              .then(data => {
-                console.log('Server response:', data);
-                if (data.success) {
-                  console.log('Status updated successfully');
-                  // Optional: Show success feedback
-                } else {
-                  console.error('Server error:', data.error);
-                  // Revert the move on error
-                  if (originalParent && cardElement) {
-                    originalParent.appendChild(cardElement);
-                  }
-                  alert('Error updating status: ' + data.error);
-                }
-              })
-              .catch(error => {
-                console.error('Network error:', error);
-                // Revert the move on error
-                if (originalParent && cardElement) {
-                  originalParent.appendChild(cardElement);
-                }
-                alert('Network error updating status');
-              });
-            }
-          });
-        </script>"
-        
-        html
+        target_projects.map do |proj|
+          project_link.call(proj) + format_project_members_suffix.call(proj)
+        end.join(', ')
       end
 
       # Choose rendering based on the specified view
       html = case view
              when 'table'
                render_table_view.call(@project, roles, depth)
-             when 'kanban'
-               render_kanban_view.call(@project)
+             when 'comma'
+               if only_members
+                 render_only_members_view.call(@project, depth, 'comma')
+               else
+                 render_comma_view.call(@project, depth)
+               end
              else
-               render_list_view.call(@project, depth)
+               if only_members
+                 render_only_members_view.call(@project, depth, 'list')
+               else
+                 render_list_view.call(@project, depth)
+               end
              end
 
       # Return the generated HTML or an empty string if nil
@@ -415,10 +272,12 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
     end
 
     # Define the macro :subpages
-    desc "Displays a list or table of subpages of a wiki page. Options:
+    desc "Displays a list, comma-separated list, or table of subpages of a wiki page. Options:
 
 " +
          "{{subpages}} -- default list view (only subpages at the top level are displayed)
+" +
+         "{{subpages(view=comma)}} -- comma-separated list of subpages
 " +
          "{{subpages(view=table)}} -- table view (subpages at the top level)
 " +
@@ -427,14 +286,43 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
     macro :subpages do |obj, args|
       # Ensure the macro is called within a wiki context
       wiki_page = obj.is_a?(WikiPage) ? obj : obj.is_a?(WikiContent) ? obj.page : nil
+      return '' unless wiki_page
       #return "<p>Invalid context: #{ERB::Util.html_escape(obj.inspect)}</p>".html_safe #unless wiki_page
 
-      # Extract macro options: view (list/table) and depth
+      # Extract macro options: view (list/comma/table) and depth
       args, options = extract_macro_options(args, :view, :depth)
-      view = options[:view].to_s.strip.downcase || 'list'
+      view = (options[:view].presence || 'list').to_s.strip.downcase
       #return "<p>Options: #{ERB::Util.html_escape(options.inspect)}</p>".html_safe
 
       depth = options[:depth].present? ? options[:depth].to_i : 1
+
+      # Helper to collect flat list of target wiki pages for any depth
+      collect_pages = lambda do |root_page, d|
+        if d == 0
+          [root_page]
+        elsif d < 0
+          ancestors = []
+          curr = root_page.parent
+          steps = 0
+          while curr && steps < d.abs
+            ancestors << curr
+            curr = curr.parent
+            steps += 1
+          end
+          ancestors
+        else
+          result = []
+          gather_children = lambda do |p, remaining_depth|
+            children = WikiPage.where(parent_id: p.id).to_a
+            children.each do |child|
+              result << child
+              gather_children.call(child, remaining_depth - 1) if remaining_depth > 1
+            end
+          end
+          gather_children.call(root_page, d)
+          result
+        end
+      end
 
       # Helper lambda to render a single row for a page
       render_page_row = lambda do |page, level|
@@ -448,19 +336,27 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
 <tr><th>Subpage</th></tr>
 "
 
-        render_table = lambda do |p, c, d, level|
-          ss = WikiPage.where(parent_id: p.id)
-          debug_info = "<p>Parent ID: \#{p.id}, Subpages Found: \#{ss.size}, Titles: \#{ss.map(&:title).join(', ')}</p>"
-          debug_info.html_safe
-          return unless ss.any?
-
-          ss.each do |s|
-            c << render_page_row.call(s, level)
-            render_table.call(s, c, d - 1, level + 1) if d > 1
+        if depth <= 0
+          target_pages = collect_pages.call(page, depth)
+          target_pages.each_with_index do |pg, idx|
+            output << render_page_row.call(pg, idx)
           end
+        else
+          render_table = lambda do |p, c, d, level|
+            ss = WikiPage.where(parent_id: p.id)
+            debug_info = "<p>Parent ID: \#{p.id}, Subpages Found: \#{ss.size}, Titles: \#{ss.map(&:title).join(', ')}</p>"
+            debug_info.html_safe
+            return unless ss.any?
+
+            ss.each do |s|
+              c << render_page_row.call(s, level)
+              render_table.call(s, c, d - 1, level + 1) if d > 1
+            end
+          end
+
+          render_table.call(page, output, depth, 0)
         end
 
-        render_table.call(page, output, depth, 0)
         output << "</table>
 "
         output
@@ -468,29 +364,53 @@ roles = role_names.map { |role_name| Role.find_by_name(role_name) }.compact
 
       # Render a list view of subpages
       render_list_view = lambda do |page, depth|
-        render_list = lambda do |p, level|
-          ss = WikiPage.where(parent_id: p.id)
-          return '' if ss.empty?
+        if depth <= 0
+          target_pages = collect_pages.call(page, depth)
+          return '' if target_pages.empty?
 
-          html = "<ul>"
-          ss.each do |s|
-            html << "<li>" + link_to(s.title, project_wiki_page_path(s.project, s.title))
-            html << render_list.call(s, level + 1) if depth > 1 && level + 1 < depth
-            html << "</li>"
+          flat_html = "<ul>"
+          target_pages.each do |pg|
+            flat_html << "<li>" + link_to(pg.title, project_wiki_page_path(pg.project, pg.title)) + "</li>"
           end
-          html << "</ul>"
-          html
-        end
+          flat_html << "</ul>"
+          flat_html
+        else
+          render_list = lambda do |p, level; ss, list_html|
+            ss = WikiPage.where(parent_id: p.id)
+            return '' if ss.empty?
 
-        render_list.call(page, 0)
+            list_html = "<ul>"
+            ss.each do |s|
+              list_html << "<li>" + link_to(s.title, project_wiki_page_path(s.project, s.title))
+              list_html << render_list.call(s, level + 1) if depth > 1 && level + 1 < depth
+              list_html << "</li>"
+            end
+            list_html << "</ul>"
+            list_html
+          end
+
+          render_list.call(page, 0)
+        end
+      end
+
+      # Render a comma-separated view of subpages
+      render_comma_view = lambda do |page, depth|
+        target_pages = collect_pages.call(page, depth)
+        return '' if target_pages.empty?
+
+        target_pages.map do |pg|
+          link_to(pg.title, project_wiki_page_path(pg.project, pg.title))
+        end.join(', ')
       end
 
       # Choose rendering based on the specified view
       html = case view
              when 'table'
-               render_table_view.call(obj, depth)
+               render_table_view.call(wiki_page, depth)
+             when 'comma'
+               render_comma_view.call(wiki_page, depth)
              else
-               render_list_view.call(obj, depth)
+               render_list_view.call(wiki_page, depth)
              end
 
       # Return the generated HTML or an empty string if nil

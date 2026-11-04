@@ -1,5 +1,3 @@
-require_dependency 'application_helper'
-
 module SubMenuPatches
   module ApplicationHelperPatch
     def self.included(base)
