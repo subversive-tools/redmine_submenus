@@ -9,6 +9,8 @@ Redmine::Plugin.register :redmine_submenus do
   url 'https://github.com/subversive-tools/redmine_submenus'
   author_url 'https://github.com/modoq'
 
+  requires_redmine version_or_higher: '4.0.0'
+
   # Plugin settings
   settings default: {
     'show_subprojects_menu' => '1',

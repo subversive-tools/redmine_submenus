@@ -2,8 +2,9 @@
 
 > Transform your Redmine navigation with intelligent dropdown menus for subprojects and wiki subpages, plus flexible wiki macros for project hierarchies and team roles.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Redmine Version](https://img.shields.io/badge/Redmine-4.0%2B-red.svg)](https://www.redmine.org/)
+![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)
+[![Redmine](https://img.shields.io/badge/Redmine-4.x%20%7C%205.x%20%7C%206.x%20%7C%207.x-red.svg?logo=redmine)](https://www.redmine.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ## 🚀 What is Sub-Menus?
 
@@ -22,8 +23,13 @@ The Sub-Menus plugin enhances how you navigate and reference projects and wiki p
 
 ## 🛠️ Installation
 
-### Requirements
-- **Redmine**: Version 4.0.0 or higher
+### Compatibility & Requirements
+
+| Plugin Version | Redmine Version | Rails / Ruby | Status |
+| :--- | :--- | :--- | :--- |
+| **0.3.x** | **Redmine 4.x, 5.x, 6.x, 7.x** | Rails 5.2 – 8.1 / Ruby 2.7 – 4.0 | ✅ Tested & Supported |
+
+- **Redmine**: Version 4.0.0 or higher (tested on 4.2, 5.1, 6.1, and 7.0)
 - **Ruby**: Compatible with your Redmine installation
 - **Permissions**: Admin access for initial setup
 
