@@ -18,6 +18,25 @@
   opacity: initial;
 }
 
+/* Project Dropdown Hierarchy: indented elbow connector before nested subprojects */
+.drdn-items > .submenu-nested::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  position: relative;
+  top: -0.25em;
+  display: inline-block;
+  box-sizing: border-box;
+  inline-size: 0.6em;
+  block-size: 0.7em;
+  margin-inline-start: calc((var(--submenu-level) - 1) * 1.2em + 0.4em);
+  margin-inline-end: 0.5em;
+  border: 0 solid currentColor;
+  border-block-end-width: 1px;
+  border-inline-start-width: 1px;
+  opacity: 0.5;
+}
+
 /* Table Row Indentation for Subprojects and Subpages */
 .table-indent-1 {
   padding-left: 1.2em;

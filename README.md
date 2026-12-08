@@ -61,7 +61,7 @@ The Sub-Menus plugin enhances how you navigate and reference projects and wiki p
 
 **Project Dropdowns**
 - Appear automatically next to project titles when subprojects exist
-- Show accessible subprojects
+- Show accessible subprojects at every level, indented to reflect their hierarchy
 - Maintain current tab context (Overview, Issues, Wiki, etc.)
 
 **Wiki Dropdowns**
